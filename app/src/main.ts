@@ -14,6 +14,7 @@ import { all, clear as clearStore, del as removeRecord, get as getRecord, isEphe
 import { isTauri, listen, saveBytes, saveToOutputDir } from "./tauri";
 import { Viewer } from "./viewer";
 import {
+  AUTO_AZ,
   DEFAULT_PARAMS,
   MAX_VIEWS,
   type ExtraView,
@@ -173,6 +174,9 @@ function readParams(): GenParams {
     retopoDualPbr: retopoDualCheck.checked,
     blendTempOverride: temperature > 0 ? temperature : undefined,
     frontAxisOverride: (frontSelect.value as FrontAxis | "") || undefined,
+    autoYaw: ($("ctl-yaw") as HTMLSelectElement).value === "auto",
+    ssMode: ($("ctl-ss") as HTMLSelectElement).value as GenParams["ssMode"],
+    visibility: ($("ctl-vis") as HTMLSelectElement).value === "on",
     mainAz,
     mainEl,
   };
@@ -202,6 +206,9 @@ function applyParams(p: GenRecord["params"]): void {
   retopoDualCheck.checked = Boolean(p.retopoDualPbr);
   blendInput.value = String(p.blendTempOverride ?? (p.blendTemp === 2 ? "" : p.blendTemp) ?? "");
   frontSelect.value = p.frontAxisOverride ?? (p.frontAxis === "-y" ? "" : p.frontAxis) ?? "";
+  ($("ctl-yaw") as HTMLSelectElement).value = p.autoYaw ? "auto" : "given";
+  ($("ctl-ss") as HTMLSelectElement).value = p.ssMode ?? "fill";
+  ($("ctl-vis") as HTMLSelectElement).value = p.visibility ? "on" : "off";
   mainAz = p.mainAz ?? 0;
   mainEl = p.mainEl ?? 0;
   syncModeUI();
@@ -329,10 +336,13 @@ function directionControls(
   el0: number,
   onAz: (az: number) => void,
   onEl: (el: number) => void,
+  allowAuto = false,
 ): [HTMLSelectElement, HTMLInputElement] {
   const az = document.createElement("select");
   az.title = "Azimuth: where the camera was, going around the object";
   for (const [deg, label] of AZIMUTHS) az.add(new Option(`${label} · ${deg}°`, String(deg)));
+  // Estimated by the server from the silhouettes (front/back can be ambiguous on symmetric objects).
+  if (allowAuto) az.add(new Option("auto (estimate)", String(AUTO_AZ)));
   if (!AZIMUTHS.some(([deg]) => deg === az0)) az.add(new Option(`${az0}°`, String(az0)));
   az.value = String(az0);
   az.addEventListener("change", () => onAz(parseFloat(az.value)));
@@ -353,6 +363,7 @@ function directionControls(
 }
 
 function azLabel(az: number): string {
+  if (az === AUTO_AZ) return "auto";
   return `${AZIMUTHS.find(([deg]) => deg === az)?.[1] ?? "view"} · ${az}°`;
 }
 
@@ -404,7 +415,8 @@ function renderViews(): void {
 
     const [az, el] = directionControls(v.az, v.el,
       (a) => (extraViews[i].az = a),
-      (e) => (extraViews[i].el = e));
+      (e) => (extraViews[i].el = e),
+      true);
     row.append(az, el);
 
     const del = document.createElement("button");
