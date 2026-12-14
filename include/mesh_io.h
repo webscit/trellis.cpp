@@ -49,8 +49,9 @@ std::string mesh_front_axis(const std::string& path, MeshOrient o);
 bool is_stl_path(const std::string& path);
 
 // Loads every triangle primitive of every node (world transforms applied) of a .glb / .gltf,
-// the v/f records of an .obj (fan-triangulated polygons, negative indices), or the facets of
-// a binary / ASCII .stl, merged into one mesh. The format is detected by the "glTF" magic,
+// the v/f records of an .obj (fan-triangulated polygons, negative indices), the vertex / face
+// elements of an ASCII or binary little-endian .ply, or the facets of
+// a binary / ASCII .stl, merged into one mesh. The format is detected by the "glTF" or "ply" magic,
 // else by extension. STL facets are welded on exact position (STL stores each triangle
 // separately) and faces left with a repeated vertex are dropped. Returns false with `err` on
 // any failure; never throws on malformed input.

@@ -333,11 +333,19 @@ static void test_cli() {
     for (const vector<string>& extra : vector<vector<string>>{
              { "--watertight" }, { "--faces", "5000" }, { "--decim", "0" }, { "--print-base", "0.1" },
              { "--print-base", "auto" }, { "--no-texture" }, { "--normal-map", "on" }, { "--dump-post", "x.post" },
-             { "--refine-mesh", "r.glb" }, { "--model", "pixal3d" } }) {
+             { "--refine-mesh", "r.glb" }, { "--model", "pixal3d" },
+             { "--model", "direct3d" }, { "--retopo", "512", "0", "50000" } }) {
         vector<string> a = { "a.png", "o.glb", "--texture-mesh", "m.stl" };
         a.insert(a.end(), extra.begin(), extra.end());
         CHECK(!parse(a, p), "texture-mesh with %s accepted", extra[0].c_str());
     }
+    CHECK(parse({ "a.png", "o.glb", "--texture-mesh", "m.stl", "--view", "b.png:180" }, p) && resolve_views(p, vs, err) &&
+          vs.size() == 2, "texture-mesh with two views: %s", err.c_str());
+    // Direct3D-V3 is single-image; its print options go through the shared exporter.
+    CHECK(parse({ "a.png", "o.glb", "--direct3d", "--3mf", "o.3mf" }, p) && p.direct3d && p.watertight &&
+          resolve_views(p, vs, err) && vs.size() == 1, "direct3d single: %s", err.c_str());
+    CHECK(parse({ "a.png", "o.glb", "--model", "direct3d", "--view", "b.png:180" }, p) && !resolve_views(p, vs, err),
+          "direct3d with two views accepted");
     CHECK(parse({ "-o", "x.glb", "--texture-mesh", "m.stl" }, p) && !resolve_views(p, vs, err) &&
           err.find("--texture-mesh") != string::npos, "texture-mesh without a view: %s", err.c_str());
     CHECK(!parse({ "a.png", "--mesh-up", "w" }, p), "mesh-up w rejected");
