@@ -33,6 +33,10 @@
 //                    auto), "mv_ss" (blend|union|fill), "mv_visibility"
 //                    and "check_views" (on|off). One image and
 //                    no angle fields is exactly the single-image request.
+//                    With model=pixal3d (docs/spec/35-pixal3d-multiview.md) the same form is
+//                    accepted without auto azimuths and the blend fields, plus "mv_framing"
+//                    (shared|source); or send "transforms" (the text of a transforms.json, one
+//                    frame per image, same order) instead of any angle or camera field.
 //   POST /refine      multipart/form-data with a "mesh" file part (GLB, OBJ or STL, detected by
 //                    magic) and one or more "image" parts plus every /generate field
 //                    (angles, blend, seed, resolution, texture, faces, atlas, ...), and
@@ -63,6 +67,7 @@
 // (per-stage load/free, like trellis-cli) on a single worker thread, in arrival order.
 // Keeping the process resident avoids re-initializing the GPU backend on every request.
 #include "mesh_io.h"
+#include "pixal3d_views.h"
 #include "trellis_args.h"
 #include "trellis_run.h"
 #include "httplib.h"
@@ -210,7 +215,15 @@ bool apply_common_fields(const httplib::Request& req, trellis::TrellisParams& p,
         p.webp = (w == "off" || w == "0" || w == "false") ? 0
                : (w == "on"  || w == "1" || w == "true")  ? 1 : -1;
     }
-    // Multi-view blend knobs (meaningful with several images).
+    // Multi-view blend knobs (meaningful with several images). A launch-time default is not this
+    // request's choice, so only the request's own fields count against Pixal3D.
+    p.mv_blend_opt.clear();
+    for (const char* f : { "blend_temp", "mv_ss", "mv_visibility", "check_views", "front_axis", "yaw_offset" })
+        if (req.has_file(f)) { p.mv_blend_opt = f; break; }
+    if (req.has_file("mv_framing") &&
+        !trellis::parse_mv_framing(req.get_file_value("mv_framing").content, p.mv_source_framing)) {
+        bad_request(res, "mv_framing must be shared or source"); return false;
+    }
     if (req.has_file("blend_temp")) {
         std::string error;
         if (!trellis::parse_blend_temps(req.get_file_value("blend_temp").content, p, error)) {
@@ -389,18 +402,64 @@ std::shared_ptr<Job> make_job(const httplib::Request& req, httplib::Response& re
     p = base;
     if (!apply_common_fields(req, p, res)) return nullptr;
     std::vector<trellis::ViewSpec> angles;
-    {
+    p.transforms.clear();   // like the images, never a launch-time default
+    trellis::PosedRig rig;
+    const bool posed = req.has_file("transforms");
+    if (posed) {
+        std::string error;
+        const char* bad = nullptr;
+        if      (p.family != trellis::ModelFamily::Pixal3D) bad = "transforms needs model=pixal3d";
+        else if (req.has_file("azimuths") || req.has_file("elevations") || req.has_file("fov") ||
+                 req.has_file("mesh_scale") || req.has_file("extend_pixel") || req.has_file("mv_framing"))
+            bad = "transforms carries the cameras; drop azimuths, elevations, fov, mesh_scale, extend_pixel and mv_framing";
+        if (bad) { bad_request(res, bad); return nullptr; }
+        if (!trellis::parse_transforms(req.get_file_value("transforms").content, "", rig, error)) {
+            bad_request(res, error); return nullptr;
+        }
+        if (rig.views.size() != images.size()) {
+            bad_request(res, "transforms has " + std::to_string(rig.views.size()) + " frames for " +
+                             std::to_string(images.size()) + " image(s)");
+            return nullptr;
+        }
+        // Images pair with frames by order. Uploads that carry another frame's name are out of order.
+        auto base = [](const std::string& f) { return f.substr(f.find_last_of("/\\") + 1); };
+        for (size_t i = 0; i < images.size(); ++i)
+            for (size_t k = 0; k < images.size(); ++k)
+                if (k != i && !images[i].filename.empty() && base(images[i].filename) == base(rig.views[k].image) &&
+                    base(images[i].filename) != base(rig.views[i].image)) {
+                    bad_request(res, "image parts must be in the order of the transforms frames (" +
+                                     base(images[i].filename) + " is frame " + std::to_string(k) + ")");
+                    return nullptr;
+                }
+        p.fov_deg = 0; p.mesh_scale = 1.0f; p.extend_pixel = 0; p.mv_source_framing = false;
+    }
+    if (!posed) {
         std::string error;
         if (!parse_view_angles(req, images.size(), angles, error)) { bad_request(res, error); return nullptr; }
-        if ((int)images.size() > trellis::kMaxViews) {
-            bad_request(res, "at most " + std::to_string(trellis::kMaxViews) + " images are supported");
+    }
+    if ((int)images.size() > trellis::kMaxViews) {
+        bad_request(res, "at most " + std::to_string(trellis::kMaxViews) + " images are supported");
+        return nullptr;
+    }
+    if (p.family == trellis::ModelFamily::Pixal3D) {
+        if (with_mesh) {
+            bad_request(res, "model=pixal3d does not support /refine or /texture; use model=trellis");
             return nullptr;
         }
-        if ((images.size() > 1 || with_mesh) && p.family == trellis::ModelFamily::Pixal3D) {
-            bad_request(res, "--model pixal3d does not support multi-view conditioning (--view) or --refine-mesh yet;"
-                             " use --model trellis, or pass a single image.");
-            return nullptr;
+        if (posed || images.size() > 1) {
+            if (!p.mv_blend_opt.empty()) {
+                bad_request(res, p.mv_blend_opt + " steers the TRELLIS.2 view blend and has no effect on model=pixal3d; drop it");
+                return nullptr;
+            }
+            for (const auto& a : angles)
+                if (a.auto_az) { bad_request(res, "model=pixal3d needs every azimuth; it cannot be auto"); return nullptr; }
         }
+    }
+    if (images.size() < 2 || p.family != trellis::ModelFamily::Pixal3D) {
+        if (req.has_file("mv_framing") && p.mv_source_framing) {
+            bad_request(res, "mv_framing=source needs model=pixal3d with several images"); return nullptr;
+        }
+        p.mv_source_framing = false;   // a launch-time default that does not apply here
     }
 
     std::string mesh_bytes;
@@ -450,7 +509,33 @@ std::shared_ptr<Job> make_job(const httplib::Request& req, httplib::Response& re
     // One image and no angle fields: exactly the historical request (p.image, no views).
     // Otherwise every image is a view: <stem>_v<i>.png at its azimuth/elevation.
     const bool multi = images.size() > 1 || req.has_file("azimuths") || req.has_file("elevations");
-    if (multi) {
+    if (posed) {
+        // The staged copy points at the staged images; everything else is as validated above.
+        p.image.clear();
+        p.views.clear();
+        std::string js = "{\"mesh_scale\":";
+        char num[40];
+        auto put = [&](double x) { snprintf(num, sizeof num, "%.17g", x); js += num; };
+        put(rig.mesh_scale);
+        js += ",\"frames\":[";
+        for (size_t i = 0; i < images.size(); ++i) {
+            job->staged.push_back(stem + "_v" + std::to_string(i) + ".png");
+            job->bytes.push_back(images[i].content);
+            js += std::string(i ? "," : "") + "{\"file_path\":\"" +
+                  json_escape(std::filesystem::path(job->staged.back()).filename().string()) + "\",\"camera_angle_x\":";
+            put(rig.views[i].camera_angle_x);
+            js += ",\"transform_matrix\":[";
+            for (int k = 0; k < 16; ++k) {
+                js += k % 4 ? "," : k ? "],[" : "[";
+                put(rig.views[i].c2w[k]);
+            }
+            js += "]]}";
+        }
+        js += "]}";
+        p.transforms = stem + "_transforms.json";
+        job->staged.push_back(p.transforms);
+        job->bytes.push_back(std::move(js));
+    } else if (multi) {
         p.image.clear();
         p.views.clear();
         for (size_t i = 0; i < images.size(); ++i) {

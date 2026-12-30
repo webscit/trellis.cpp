@@ -1,4 +1,5 @@
 #include "trellis_args.h"
+#include "pixal3d_views.h"
 #include "mesh_io.h"
 
 #include <cerrno>
@@ -209,6 +210,12 @@ bool parse_mv_ss(const std::string& value, int& out) {
     return false;
 }
 
+bool parse_mv_framing(const std::string& value, bool& source) {
+    if (value == "shared") { source = false; return true; }
+    if (value == "source") { source = true;  return true; }
+    return false;
+}
+
 bool blend_params_of(const TrellisParams& p, BlendParams& out, std::string& error) {
     BlendParams bp;
     if (!(p.blend_temp > 0.0f) || !std::isfinite(p.blend_temp)) {
@@ -228,6 +235,17 @@ bool blend_params_of(const TrellisParams& p, BlendParams& out, std::string& erro
 
 bool resolve_views(const TrellisParams& p, std::vector<ViewSpec>& out, std::string& error) {
     std::vector<ViewSpec> v;
+    if (!p.transforms.empty()) {
+        const char* bad = nullptr;
+        if      (p.family != ModelFamily::Pixal3D)      bad = "needs --model pixal3d";
+        else if (!p.image.empty() || !p.views.empty())  bad = "lists the views itself; drop --image / --view";
+        else if (p.fov_deg > 0 || p.mesh_scale != 1.0f || p.extend_pixel != 0)
+            bad = "carries the camera; drop --fov / --mesh-scale / --extend-pixel";
+        if (bad) { error = std::string("--transforms ") + bad; return false; }
+        PosedRig rig;
+        if (!load_transforms(p.transforms, rig, error)) return false;
+        for (const PosedView& pv : rig.views) v.push_back(ViewSpec{ pv.image, 0.0f, 0.0f });
+    }
     if (!p.image.empty()) v.push_back(ViewSpec{ p.image, 0.0f, 0.0f });
     for (const ViewSpec& s : p.views) v.push_back(s);
     if (v.empty()) {
@@ -247,9 +265,23 @@ bool resolve_views(const TrellisParams& p, std::vector<ViewSpec>& out, std::stri
         return false;
     }
     if (v.size() == 1) v[0].auto_az = false;
-    if (p.family == ModelFamily::Pixal3D && (v.size() > 1 || !p.refine_mesh.empty())) {
-        error = "--model pixal3d does not support multi-view conditioning (--view) or --refine-mesh yet;"
-                " use --model trellis, or pass a single image.";
+    if (p.family == ModelFamily::Pixal3D && !p.refine_mesh.empty()) {
+        error = "--model pixal3d does not support --refine-mesh; use --model trellis";
+        return false;
+    }
+    if (pixal3d_multiview(p, v.size())) {
+        if (!p.mv_blend_opt.empty()) {
+            error = p.mv_blend_opt + " steers the TRELLIS.2 view blend and has no effect on --model pixal3d,"
+                                     " which averages the views' projected features; drop it";
+            return false;
+        }
+        for (const ViewSpec& s : v)
+            if (s.auto_az) {
+                error = "--model pixal3d needs every view's azimuth, it cannot be auto: " + s.image;
+                return false;
+            }
+    } else if (p.mv_source_framing) {
+        error = "--mv-framing source needs --model pixal3d with several views";
         return false;
     }
     out = std::move(v);
@@ -342,6 +374,14 @@ void print_usage(const char* argv0, bool server) {
         "                          pixels of a 512 frame (default 0). Rarely useful: background\n"
         "                          removal already reframes around the subject, and extending\n"
         "                          past the cutout projects onto pixels that do not exist.\n"
+        "      --transforms PATH   pixal3d: several views with exact cameras, from a transforms.json\n"
+        "                          (Blender/NeRF convention; the file or its directory). Replaces\n"
+        "                          --image/--view/--fov; the images are not cropped\n"
+        "      --mv-framing M      pixal3d with several --view: shared (default) crops every view\n"
+        "                          around its object at one common scale -- same camera, distance\n"
+        "                          and image scale assumed; source keeps the images' own framing.\n"
+        "                          Several views use the pixal3d_mv_*.gguf weights, and --fov\n"
+        "                          then defaults to 20\n"
         "      --no-naf            pixal3d: skip NAF guided upsampling (needs no naf.gguf, but\n"
         "                          the shape/texture stages then lose their high-frequency\n"
         "                          projection branch)\n"
@@ -473,6 +513,10 @@ bool parse_args(int argc, char** argv, TrellisParams& p) {
             }
         };
 
+        for (const char* o : { "--blend-temp", "--mv-ss", "--mv-visibility", "--check-views",
+                               "--front-axis", "--yaw-offset", "--mv-stages" })
+            if (a == o && p.mv_blend_opt.empty()) p.mv_blend_opt = a;
+
         if      (a == "-h" || a == "--help")    { p.help = true; return false; }
         else if (a == "-i" || a == "--image")   { const char* v = need(a.c_str()); if (!v) return false; p.image = v; }
         else if (a == "-o" || a == "--output")  { const char* v = need(a.c_str()); if (!v) return false; p.output = v; }
@@ -483,6 +527,9 @@ bool parse_args(int argc, char** argv, TrellisParams& p) {
         else if (a == "--blend-temp")           { const char* v = need(a.c_str()); if (!v) return false;
                                                   std::string error;
                                                   if (!parse_blend_temps(v, p, error)) { fprintf(stderr, "[trellis] --%s\n", error.c_str()); return false; } }
+        else if (a == "--transforms")           { const char* v = need(a.c_str()); if (!v) return false; p.transforms = v; }
+        else if (a == "--mv-framing")           { const char* v = need(a.c_str()); if (!v) return false;
+                                                  if (!parse_mv_framing(v, p.mv_source_framing)) { fprintf(stderr, "[trellis] --mv-framing must be shared or source\n"); return false; } }
         else if (a == "--mv-ss")                { const char* v = need(a.c_str()); if (!v) return false;
                                                   if (!parse_mv_ss(v, p.mv_ss)) { fprintf(stderr, "[trellis] --mv-ss must be blend, union or fill\n"); return false; } }
         else if (a == "--mv-visibility")        { p.mv_visibility = true; }
@@ -606,6 +653,13 @@ bool parse_args(int argc, char** argv, TrellisParams& p) {
         else if (positional == 0)               { p.image  = a; positional = 1; }
         else if (positional == 1)               { p.output = a; positional = 2; }
         else                                    { fprintf(stderr, "[trellis] unexpected argument: %s\n", a.c_str()); return false; }
+    }
+    // --transforms names the views, so a lone positional is the output. Only a .glb is taken that
+    // way: an image there is a mistake, which resolve_views reports.
+    if (!p.transforms.empty() && positional == 1 && p.image.size() > 4 &&
+        p.image.compare(p.image.size() - 4, 4, ".glb") == 0) {
+        p.output = p.image;
+        p.image.clear();
     }
     if (p.retopo && ((p.retopo_grid!=512 && p.retopo_grid!=1024 && p.retopo_grid!=1536) ||
                      p.retopo_first_faces<0 || p.retopo_final_faces<=0 ||

@@ -21,6 +21,21 @@ bool image_has_alpha(const std::string& path);
 // bbox-crop and premultiply -> square RGBA uint8 cutout
 // (size returned in `sz`). bm = loaded birefnet model, gpu = device for the deform kernel.
 std::vector<unsigned char> birefnet_cutout(const std::string& path, const Model& bm, int gpu, int& sz);
+// The steps behind the two cutouts, for callers that frame several views together: the
+// uncropped source with its matte, the foreground box, and the premultiplied square crop.
+struct Matte {
+    int W = 0, H = 0;
+    std::vector<unsigned char> rgba;   // [W*H*4] source pixels
+    std::vector<float> alpha;          // [W*H]
+    bool empty() const { return rgba.empty(); }
+};
+struct MatteBox { int cx = 0, cy = 0, w = 0, h = 0, half = 0; };   // half: half the crop side, 10 % margin included
+Matte threshold_matte(const std::string& path);
+Matte birefnet_image_matte(const std::string& path, const Model& bm, int gpu);
+MatteBox matte_box(const Matte& m);
+// The side x side square whose top-left source pixel is (x0, y0); outside the source is transparent.
+std::vector<unsigned char> crop_matte(const Matte& m, int x0, int y0, int side);
+
 // Resize a square RGB/RGBA-uint8 cutout to SxS, ImageNet-normalize -> [3,S,S] torch CHW.
 std::vector<float> normalize_cutout(const std::vector<unsigned char>& rgb, int sz, int S);
 

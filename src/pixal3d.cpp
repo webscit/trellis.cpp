@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
+#include <utility>
 
 namespace trellis {
 
@@ -52,11 +53,17 @@ void pixal3d_project_cell(int R, int cx, int cy, int cz, const CameraParams& cam
     // x_cam = wx, y_cam = wz, z_cam = -wy - distance.
     const float s = 1.0f / (2.0f * cam.mesh_scale);
     const float wx = gx * s, wy = -gz * s, wz = gy * s;
-    const float depth = wy + cam.distance;
+    float xc = wx, yc = wz, depth = wy + cam.distance;
+    if (cam.posed) {
+        const auto& m = cam.w2c;
+        xc    = (float)(m[0] * wx + m[1] * wy + m[2]  * wz + m[3]);
+        yc    = (float)(m[4] * wx + m[5] * wy + m[6]  * wz + m[7]);
+        depth = (float)-(m[8] * wx + m[9] * wy + m[10] * wz + m[11]);
+    }
     const float f_px  = focal_pixels(cam.camera_angle_x, image_resolution);
     const float inv   = 1.0f / (depth + 1e-8f);
-    px = f_px * wx * inv + (float)image_resolution * 0.5f;
-    py = -f_px * wz * inv + (float)image_resolution * 0.5f;   // image y grows downward
+    px = f_px * xc * inv + (float)image_resolution * 0.5f;
+    py = -f_px * yc * inv + (float)image_resolution * 0.5f;   // image y grows downward
     if (!std::isfinite(px) || !std::isfinite(py))
         throw std::invalid_argument("pixal3d: camera projects a cell to non-finite coordinates");
 }
@@ -216,6 +223,21 @@ ProjCond pixal3d_proj_cond(const std::vector<float>& dino, int S, int grid_res, 
 
     proj_stats(out, N, pts, S);
     return out;
+}
+
+void pixal3d_fuse_add(ProjCond& acc, ProjCond&& view) {
+    if (acc.proj.empty() && acc.global.empty()) { acc = std::move(view); return; }
+    if (acc.proj.size() != view.proj.size() || acc.global.size() != view.global.size())
+        throw std::runtime_error("pixal3d: views produced conditionings of different shapes");
+    for (size_t i = 0; i < acc.proj.size(); ++i)   acc.proj[i]   += view.proj[i];
+    for (size_t i = 0; i < acc.global.size(); ++i) acc.global[i] += view.global[i];
+}
+
+void pixal3d_fuse_finish(ProjCond& acc, int views) {
+    if (views <= 1) return;
+    const float k = 1.0f / (float)views;
+    for (float& x : acc.proj)   x *= k;
+    for (float& x : acc.global) x *= k;
 }
 
 } // namespace trellis

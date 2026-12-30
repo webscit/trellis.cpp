@@ -253,7 +253,9 @@ positional image is view 0.
 
 Each extra view costs about one flow forward per step. All views share the negative CFG
 branch, so a guided step costs V+1 forwards, not 2V. Peak VRAM is unchanged. With a single
-image the output is bit-identical to before. Pixal3D is single-view only. See
+image the output is bit-identical to before. `--model pixal3d` takes the same `--view` list but
+conditions on it differently, with its own weights: see
+[Pixal3D multi-view](docs/pixal3d/README.md#multi-view). For TRELLIS.2 see
 [`docs/spec/30-multiview.md`](docs/spec/30-multiview.md) for the method, the axis convention
 and the test results.
 

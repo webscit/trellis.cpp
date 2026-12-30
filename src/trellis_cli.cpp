@@ -8,6 +8,7 @@
 #include "birefnet.h"   // BirefnetAllocError: the GPU->CPU->threshold fallback keys on it
 #include "dinov3.h"
 #include "pixal3d.h"
+#include "pixal3d_views.h"
 #include "flow_runner.h"
 #include "multiview.h"
 #include "mv_pose.h"
@@ -305,7 +306,7 @@ int trellis_run(const trellis::TrellisParams& cfg) {
     const int gpu = cfg.gpu;
     const bool cascade = cfg.cascade;   // 1024 cascade is the TRELLIS default; --res 512 forces the light path
 
-    // Views. resolve_views also rejects what this build cannot do (pixal3d + several views).
+    // Views. resolve_views also rejects what the selected family cannot do.
     std::vector<trellis::ViewSpec> views;
     trellis::BlendParams blend;
     {
@@ -316,8 +317,13 @@ int trellis_run(const trellis::TrellisParams& cfg) {
         }
     }
     const int V = (int)views.size();
-    auto mv_on = [&](unsigned bit) { return V > 1 && (cfg.mv_stages & bit) != 0; };
-    if (V > 1) {
+    const bool pix = cfg.family == trellis::ModelFamily::Pixal3D;
+    // Two multi-view mechanisms: TRELLIS.2 blends one flow forward per view (blend_mv), Pixal3D
+    // averages the views' projected features into ONE conditioning (pix_mv) and never blends.
+    const bool pix_mv = trellis::pixal3d_multiview(cfg, views.size());
+    const bool blend_mv = V > 1 && !pix;
+    auto mv_on = [&](unsigned bit) { return blend_mv && (cfg.mv_stages & bit) != 0; };
+    if (blend_mv) {
         printf("[mv] %d views, front-axis %s, tau %.2f, yaw offset %.1f, stages%s%s%s\n", V,
                trellis::front_axis_name(blend.front), blend.temperature, blend.yaw_offset,
                (mv_on(1) && cfg.refine_mesh.empty()) ? " ss" : "", mv_on(2) ? " shape" : "", mv_on(4) ? " tex" : "");
@@ -331,14 +337,43 @@ int trellis_run(const trellis::TrellisParams& cfg) {
     // --model pixal3d. Everything below the conditioning — sampler schedules, guidance, the SS /
     // shape / texture decoders, the remesh and the bake — is shared with TRELLIS.2; only how the
     // image enters each DiT changes. See pixal3d.h.
-    const bool pix = cfg.family == trellis::ModelFamily::Pixal3D;
     // Both families live in ONE model directory. The flows and NAF are family-specific and carry
     // a `pixal3d_` prefix; the decoders, DINOv3 and BiRefNet are byte-identical between the two
     // and keep their plain names, so adding Pixal3D to an existing TRELLIS.2 set is 5 new files
     // rather than a second copy of everything.
-    const std::string FP = pix ? "/pixal3d_" : "/";
+    // Several posed views use their own flows (pixal3d_mv_*), trained on the averaged features; the
+    // single-view ones have never seen them, so a missing file is an error rather than a fallback.
+    const std::string FP = pix_mv ? "/pixal3d_mv_" : pix ? "/pixal3d_" : "/";
     trellis::CameraParams cam;
-    if (pix) {
+    trellis::PosedRig rig;                  // pix_mv: poses and FOVs, final once the views are framed
+    vector<trellis::CameraParams> cams;     // pix_mv: one projection camera per view
+    if (pix_mv) {
+        vector<std::string> need = { "ss_flow", "shape_flow_512" };
+        if (cascade) { need.push_back("shape_flow_1024"); if (cfg.texture) need.push_back("tex_flow_1024"); }
+        std::string missing;
+        if (!cfg.bg_only)
+            for (const std::string& n : need) {
+                if (FILE* f = fopen((M + FP + n + ".gguf").c_str(), "rb")) fclose(f);
+                else missing += " pixal3d_mv_" + n + ".gguf";
+            }
+        if (!missing.empty())
+            throw std::runtime_error("Pixal3D multi-view needs its own weights; not found in " + M + ":" + missing +
+                                     " (convert upstream's *_mv checkpoints, see docs/pixal3d/README.md)");
+        if (!cfg.transforms.empty()) {
+            std::string err;
+            if (!trellis::load_transforms(cfg.transforms, rig, err)) { fprintf(stderr, "[trellis] %s\n", err.c_str()); return 1; }
+        } else {
+            rig = trellis::pixal3d_orbit_rig(views, cfg.fov_deg > 0.0f ? cfg.fov_deg * 3.14159265358979f / 180.0f
+                                                                       : trellis::kPixal3dMvFov,
+                                             cfg.mesh_scale, cfg.extend_pixel);
+        }
+        printf("[trellis] model family: pixal3d multi-view (%d view%s, %s framing, mesh scale %.2f)\n", V, V > 1 ? "s" : "",
+               !cfg.transforms.empty() ? "transforms.json" : cfg.mv_source_framing ? "source" : "shared", rig.mesh_scale);
+        const double dev = trellis::pixal3d_main_view_deviation(rig);
+        if (dev > 1e-4)
+            printf("      [warn] view 0 (%s) is not the canonical front view (max deviation %.3g): the model will be"
+                   " posed in that view's frame\n", views[0].image.c_str(), dev);
+    } else if (pix) {
         constexpr float PIXAL3D_DEFAULT_FOV = 0.8575560450553894f;   // radians (~49.13 deg)
         const float fov = cfg.fov_deg > 0.0f ? cfg.fov_deg * 3.14159265358979f / 180.0f
                                              : PIXAL3D_DEFAULT_FOV;
@@ -422,7 +457,7 @@ int trellis_run(const trellis::TrellisParams& cfg) {
     // BirefnetAllocError it is reloaded on the CPU backend (same matte, slower) and, in auto
     // mode, the threshold matte is the last resort. Model has no destructor: every exit path
     // below frees it (a leaked load used to cost the next retry its memory).
-    struct ViewData { std::vector<unsigned char> cutout; int cut_sz = 0; vector<float> dino, dino1024; };
+    struct ViewData { std::vector<unsigned char> cutout; int cut_sz = 0; vector<float> dino, dino1024, guide, guide1024; };
     std::vector<ViewData> vd(V);
     const bool bg_on_cpu = backend_is_htp(requested_backend);
     trellis::Model bm;
@@ -438,10 +473,23 @@ int trellis_run(const trellis::TrellisParams& cfg) {
         bm_loaded = true;
         bm_cpu = ggml_backend_is_cpu(bm.backend);
     };
+    // Pixal3D multi-view frames the views together, so it keeps the uncropped mattes and `cutout`
+    // only marks success until all of them are known.
+    std::vector<trellis::Matte> raw_mattes(pix_mv ? V : 0);
+    auto threshold_view = [&](int v) {
+        if (!pix_mv) return trellis::threshold_cutout(views[v].image, vd[v].cut_sz);
+        raw_mattes[v] = trellis::threshold_matte(views[v].image);
+        return std::vector<unsigned char>(raw_mattes[v].empty() ? 0 : 1);
+    };
+    auto birefnet_view = [&](int v) {
+        const int dev = gpu < 0 ? 0 : gpu;
+        if (!pix_mv) return trellis::birefnet_cutout(views[v].image, bm, dev, vd[v].cut_sz);
+        raw_mattes[v] = trellis::birefnet_image_matte(views[v].image, bm, dev);
+        return std::vector<unsigned char>(raw_mattes[v].empty() ? 0 : 1);
+    };
     for (int v = 0; v < V; ++v) {
         const std::string& img = views[v].image;
         std::vector<unsigned char>& cutout = vd[v].cutout;
-        int& cut_sz = vd[v].cut_sz;
         const std::string tag = V > 1 ? ("view " + std::to_string(v + 1) + "/" + std::to_string(V) + " ") : std::string();
         bool birefnet = cfg.birefnet == 1;
         if (cfg.birefnet < 0) {
@@ -473,32 +521,71 @@ int trellis_run(const trellis::TrellisParams& cfg) {
             // backend (same output, slower), and in auto mode the threshold matte as a last resort.
             try {
                 if (!bm_loaded) load_bm(bg_on_cpu);
-                cutout = trellis::birefnet_cutout(img, bm, gpu < 0 ? 0 : gpu, cut_sz);
+                cutout = birefnet_view(v);
             } catch (const trellis::BirefnetAllocError& e) {
                 printf("      %s\n", e.what());
                 if (!bm_cpu) {
                     printf("      -> retrying BiRefNet on the CPU backend (same matte, slower)\n"); fflush(stdout);
-                    try { load_bm(true); cutout = trellis::birefnet_cutout(img, bm, gpu < 0 ? 0 : gpu, cut_sz); }
+                    try { load_bm(true); cutout = birefnet_view(v); }
                     catch (const std::exception& e2) { printf("      %s\n", e2.what()); }
                 }
                 if (cutout.empty()) {
                     if (cfg.birefnet == 1) throw;   // explicit --bg-removal birefnet: report, don't substitute
                     printf("      -> falling back to the threshold matte; bright highlights may punch holes\n"); fflush(stdout);
-                    cutout = trellis::threshold_cutout(img, cut_sz);
+                    cutout = threshold_view(v);
                 }
             }
             if (cutout.empty()) return 1;
         } else {
             printf("[1/6] preprocess %s%s (%s)\n", tag.c_str(), img.c_str(), cascade ? "1024 cascade" : "512");
-            cutout = trellis::threshold_cutout(img, cut_sz);
+            cutout = threshold_view(v);
             if (cutout.empty()) return 1;
         }
     }
     bm.free(); bm_loaded = false;
+    if (pix_mv) {
+        // One scale for every view: the cameras share an orbit, so an object that is smaller in one
+        // image IS narrower from there. Cropping each view to its own box would lose that.
+        const bool shared = cfg.transforms.empty() && !cfg.mv_source_framing;
+        int half = 0, hmin = 0, hmax = 0;
+        vector<trellis::MatteBox> box(V);
+        if (shared) for (int v = 0; v < V; ++v) {
+            box[v] = trellis::matte_box(raw_mattes[v]);
+            half = std::max(half, box[v].half);
+            if (std::fabs(views[v].el_deg) > 1.0f) continue;
+            hmin = hmin ? std::min(hmin, box[v].h) : box[v].h;
+            hmax = std::max(hmax, box[v].h);
+        }
+        if (hmin > 0 && hmax > 1.25 * hmin)
+            printf("      [warn] the object is %d px tall in one level view and %d px in another: the shared framing"
+                   " assumes the same camera, distance and image scale\n", hmin, hmax);
+        for (int v = 0; v < V; ++v) {
+            const trellis::Matte& m = raw_mattes[v];
+            int x0, y0;
+            if (shared) {
+                vd[v].cut_sz = 2 * half;
+                x0 = box[v].cx - half; y0 = box[v].cy - half;
+            } else {
+                // Uncropped; a non-square image is padded about its centre, which widens the FOV.
+                vd[v].cut_sz = std::max(m.W, m.H);
+                x0 = -(vd[v].cut_sz - m.W) / 2; y0 = -(vd[v].cut_sz - m.H) / 2;
+                rig.views[v].camera_angle_x = trellis::pixal3d_padded_fov(rig.views[v].camera_angle_x, m.W, vd[v].cut_sz);
+            }
+            vd[v].cutout = trellis::crop_matte(m, x0, y0, vd[v].cut_sz);
+            raw_mattes[v] = trellis::Matte();
+        }
+        cams = trellis::pixal3d_rig_cameras(rig);
+        cam = cams[0];
+        for (int v = 0; v < V; ++v) {
+            const auto& c = rig.views[v].c2w;
+            printf("      view %d: %s  camera (%+.3f, %+.3f, %+.3f), fov %.2f deg, %d px frame\n", v, views[v].image.c_str(),
+                   c[3], c[7], c[11], rig.views[v].camera_angle_x * 180.0f / 3.14159265358979f, vd[v].cut_sz);
+        }
+    }
     // Bbox-normalised mattes for the pose checks (mv_pose.h). Taken now: the cutouts of views
     // 1.. are released once DINOv3 has encoded them.
     std::vector<trellis::Silhouette> mattes;
-    if (V > 1)
+    if (blend_mv)
         for (int v = 0; v < V; ++v)
             mattes.push_back(trellis::matte_silhouette(vd[v].cutout.data(), vd[v].cut_sz, vd[v].cut_sz));
 
@@ -521,12 +608,12 @@ int trellis_run(const trellis::TrellisParams& cfg) {
     }
 
     // Raw [0,1] guides for NAF. The DINOv3 branch wants the ImageNet-normalized tensor; NAF's
-    // image encoder wants the unnormalized one, so both are kept. (Pixal3D is single-view.)
-    vector<float> guide, guide1024;
-    if (pix && cfg.naf) {
-        guide = trellis::cutout_to_chw01(vd[0].cutout, vd[0].cut_sz, 512);
-        if (cascade) guide1024 = trellis::cutout_to_chw01(vd[0].cutout, vd[0].cut_sz, 1024);
-    }
+    // image encoder wants the unnormalized one, so both are kept.
+    if (pix && cfg.naf)
+        for (ViewData& d : vd) {
+            d.guide = trellis::cutout_to_chw01(d.cutout, d.cut_sz, 512);
+            if (cascade) d.guide1024 = trellis::cutout_to_chw01(d.cutout, d.cut_sz, 1024);
+        }
 
     printf("[2/6] DINOv3 conditioning%s\n", V > 1 ? (" (" + std::to_string(V) + " views)").c_str() : "");
     // full token stream per view: 5 global + (S/16)^2 patches. The normalized pixel tensors are
@@ -554,6 +641,15 @@ int trellis_run(const trellis::TrellisParams& cfg) {
     vector<float> cond1024;
     if (cascade)
         cond1024 = pix ? vector<float>(dino1024.begin(), dino1024.begin() + N_GLOBAL_FLOAT) : dino1024;
+    if (pix_mv) {   // the global tokens are averaged over the views, like the projected features
+        auto mean_globals = [&](vector<float>& c, bool hi) {
+            for (int v = 1; v < V; ++v)
+                for (size_t i = 0; i < c.size(); ++i) c[i] += (hi ? vd[v].dino1024 : vd[v].dino)[i];
+            for (float& x : c) x /= (float)V;
+        };
+        mean_globals(cond, false);
+        if (cascade) mean_globals(cond1024, true);
+    }
     const int Lc = (int)(cond.size() / 1024);
     vector<float> neg(cond.size(), 0.0f);
     const int Lc1024 = cascade ? (int)(cond1024.size() / 1024) : 0;
@@ -562,9 +658,9 @@ int trellis_run(const trellis::TrellisParams& cfg) {
     slat_stats("cond_512 (DINOv3@512)", cond);
     if (cascade) slat_stats("cond_1024 (DINOv3@1024)", cond1024);
     // Per-stage condition sets: view 0 is `cond` above; views 1.. are their full DINOv3 streams
-    // (multi-view is TRELLIS.2 only, where the cross-attention context IS the whole stream).
+    // (TRELLIS.2 only: the cross-attention context IS the whole stream, and each view is blended).
     CondSet cs512{ { cond.data() }, neg.data(), Lc }, cs1024{ { cond1024.data() }, neg1024.data(), Lc1024 };
-    for (int v = 1; v < V; ++v) {
+    for (int v = 1; blend_mv && v < V; ++v) {
         if ((int)(vd[v].dino.size() / 1024) != Lc || (cascade && (int)(vd[v].dino1024.size() / 1024) != Lc1024))
             throw std::runtime_error("multi-view: view " + std::to_string(v) + " has a different DINOv3 token count");
         cs512.pos.push_back(vd[v].dino.data());
@@ -604,18 +700,22 @@ int trellis_run(const trellis::TrellisParams& cfg) {
     // trained on and its NAF target, both taken from the Pixal3D stage configs.
     auto build_proj = [&](int grid_res, int S, int naf_out, int proj_ch,
                           const vector<std::array<int,3>>* cds) {
-        const vector<float>& dn = (S == 1024) ? dino1024 : dino;
-        const vector<float>& gd = (S == 1024) ? guide1024 : guide;
         const bool want_naf = (proj_ch == 2048) && cfg.naf;
         trellis::ProjCond pc;
-        if (want_naf) {
-            trellis::Model nm = trellis::Model::load(M + FP + "naf.gguf", gpu);
-            pc = trellis::pixal3d_proj_cond(dn, S, grid_res, proj_ch, cam, cds, &nm, &gd, naf_out);
-            nm.free();
-        } else {
-            pc = trellis::pixal3d_proj_cond(dn, S, grid_res, proj_ch, cam, cds, nullptr, nullptr, naf_out);
-        }
-        printf("      proj cond: grid %d^3, image %d, %d ch%s\n", grid_res, S, proj_ch,
+        trellis::Model nm;
+        if (want_naf) nm = trellis::Model::load(M + "/pixal3d_naf.gguf", gpu);
+        try {
+            for (int v = 0; v < V; ++v) {
+                const vector<float>& dn = (S == 1024) ? vd[v].dino1024 : vd[v].dino;
+                const vector<float>& gd = (S == 1024) ? vd[v].guide1024 : vd[v].guide;
+                trellis::pixal3d_fuse_add(pc, trellis::pixal3d_proj_cond(dn, S, grid_res, proj_ch, pix_mv ? cams[v] : cam, cds,
+                                                                         want_naf ? &nm : nullptr, want_naf ? &gd : nullptr, naf_out));
+            }
+        } catch (...) { if (want_naf) nm.free(); throw; }
+        if (want_naf) nm.free();
+        trellis::pixal3d_fuse_finish(pc, V);
+        printf("      proj cond: %sgrid %d^3, image %d, %d ch%s\n",
+               V > 1 ? ("mean of " + std::to_string(V) + " views, ").c_str() : "", grid_res, S, proj_ch,
                proj_ch == 2048 ? (want_naf ? ", NAF upsampled" : ", NAF DISABLED") : "");
         return pc;
     };
@@ -626,7 +726,7 @@ int trellis_run(const trellis::TrellisParams& cfg) {
     // ones. Updates `views` / `blend` in place for the stages that follow.
     bool any_auto = false;
     for (int v = 1; v < V; ++v) any_auto = any_auto || views[v].auto_az;
-    const bool pose_on = V > 1 && (cfg.yaw_auto || any_auto || cfg.check_views);
+    const bool pose_on = blend_mv && (cfg.yaw_auto || any_auto || cfg.check_views);
     auto pose_check = [&](const vector<std::array<int,3>>& cells, int G, const char* source) {
         const double tp = now();
         const trellis::PoseTable t = trellis::pose_table(cells, G, views, mattes, blend.front);

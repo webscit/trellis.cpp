@@ -101,6 +101,16 @@ PIXAL3D_MANIFEST = {
                        f"{MODELS}/dinov3/config.json",                              "dinov3-vitl16"),
     "birefnet":       (f"{MODELS}/birefnet/model.safetensors",
                        f"{MODELS}/birefnet/config.json",                            "birefnet-swinl"),
+    # Multi-view flows (pipeline_mv.json): same architecture, separately trained on several posed
+    # views. Used by `--model pixal3d` with several views or --transforms; converted only when named.
+    "mv_ss_flow":        (f"{PIXAL3D}/ckpts/ss_flow_img_dit_1_3B_64_bf16_mv.safetensors",
+                          f"{PIXAL3D}/ckpts/ss_flow_img_dit_1_3B_64_bf16_mv.json",        "pixal3d-ss-flow"),
+    "mv_shape_flow_512": (f"{PIXAL3D}/ckpts/slat_flow_img2shape_dit_1_3B_512_bf16_mv.safetensors",
+                          f"{PIXAL3D}/ckpts/slat_flow_img2shape_dit_1_3B_512_bf16_mv.json", "pixal3d-slat-flow"),
+    "mv_shape_flow_1024":(f"{PIXAL3D}/ckpts/slat_flow_img2shape_dit_1_3B_1024_bf16_mv.safetensors",
+                          f"{PIXAL3D}/ckpts/slat_flow_img2shape_dit_1_3B_1024_bf16_mv.json", "pixal3d-slat-flow"),
+    "mv_tex_flow_1024":  (f"{PIXAL3D}/ckpts/slat_flow_imgshape2tex_dit_1_3B_1024_bf16_mv.safetensors",
+                          f"{PIXAL3D}/ckpts/slat_flow_imgshape2tex_dit_1_3B_1024_bf16_mv.json", "pixal3d-slat-flow"),
     # NAF is a separate project's release, not part of the Pixal3D checkpoint tree, so point
     # NAF_CKPT straight at the .pth wherever it was downloaded.
     "naf":            (os.environ.get("NAF_CKPT", f"{PIXAL3D}/naf/naf_release.pth"), None, "naf-upsampler"),
@@ -243,7 +253,7 @@ def convert(component):
         return
 
     # Dense RoPE phases are regenerated from coordinates by make_dense_runner.
-    skip_names = {"rope_phases"} if component == "ss_flow" else set()
+    skip_names = {"rope_phases"} if component in ("ss_flow", "mv_ss_flow") else set()
     for name, arr in read_safetensors(src, skip_names):
         # ggml is max 4-D. Two distinct 5-D conv layouts:
         if arr.ndim == 5:
@@ -274,7 +284,7 @@ def convert(component):
 if __name__ == "__main__":
     # Optional components are converted only when named (their checkpoints are not part of the
     # default download).
-    OPTIONAL = {"shape_enc"}
+    OPTIONAL = {"shape_enc", "mv_ss_flow", "mv_shape_flow_512", "mv_shape_flow_1024", "mv_tex_flow_1024"}
     comps = sys.argv[1:] or [c for c in MANIFEST if c not in OPTIONAL]
     print(f"converting {len(comps)} component(s) -> {OUT}")
     for c in comps:

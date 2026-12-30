@@ -163,6 +163,12 @@ struct TrellisParams {
     bool        mv_visibility = false; // --mv-visibility: occlusion-aware texture-stage weights
     bool        check_views = false; // --check-views: silhouette check of the supplied angles
     unsigned    mv_stages  = 7;      // --mv-stages ss,shape,tex (bit0 ss, bit1 shape, bit2 tex)
+    std::string mv_blend_opt;        // the first option given that steers the TRELLIS.2 view blend
+                                     //   (or its pose checks); Pixal3D multi-view refuses it
+    // Pixal3D multi-view (docs/spec/35-pixal3d-multiview.md)
+    std::string transforms;          // --transforms PATH: views + cameras from a transforms.json
+                                     //   (or its directory), instead of --image / --view
+    bool        mv_source_framing = false; // --mv-framing shared (false) | source (true)
 
     // ---- mesh refinement (--refine-mesh, docs/spec/31-mesh-refine.md) ----
     std::string refine_mesh;         // --refine-mesh in.glb|in.obj|in.stl
@@ -208,6 +214,13 @@ bool parse_mv_ss(const std::string& value, int& out);
 // Shared by trellis-cli and trellis-server. Fails on no view, more than kMaxViews, a bad
 // --blend-temp / --front-axis, or a view list the selected family cannot use.
 bool resolve_views(const TrellisParams& p, std::vector<ViewSpec>& out, std::string& error);
+// "--mv-framing": shared (crop every view around its object at one common scale) | source (keep
+// the images' own framing).
+bool parse_mv_framing(const std::string& value, bool& source);
+// True when the run uses the Pixal3D multi-view weights: several views, or --transforms.
+inline bool pixal3d_multiview(const TrellisParams& p, size_t n_views) {
+    return p.family == ModelFamily::Pixal3D && (n_views > 1 || !p.transforms.empty());
+}
 // BlendParams from the run's --blend-temp / --front-axis / --yaw-offset.
 bool blend_params_of(const TrellisParams& p, BlendParams& out, std::string& error);
 

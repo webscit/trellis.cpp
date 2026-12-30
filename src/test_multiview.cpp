@@ -293,8 +293,34 @@ static void test_cli() {
         for (int i = 0; i < kMaxViews; ++i) { a.push_back("--view"); a.push_back("b.png:" + std::to_string(i * 30)); }
         CHECK(parse(a, p) && !resolve_views(p, vs, err), "13 views rejected");
     }
-    CHECK(parse({ "a.png", "--model", "pixal3d", "--view", "b.png:180" }, p) && !resolve_views(p, vs, err),
-          "pixal3d multi-view rejected");
+    CHECK(parse({ "a.png", "--model", "pixal3d", "--view", "b.png:180" }, p) && resolve_views(p, vs, err) && vs.size() == 2 &&
+          pixal3d_multiview(p, vs.size()), "pixal3d multi-view: %s", err.c_str());
+    for (const vector<string>& extra : vector<vector<string>>{
+             { "--blend-temp", "2" }, { "--mv-ss", "fill" }, { "--mv-visibility" }, { "--check-views" }, { "--front-axis", "-y" },
+             { "--yaw-offset", "auto" }, { "--mv-stages", "all" }, { "--view", "c.png:auto" }, { "--refine-mesh", "m.glb" } }) {
+        vector<string> a = { "a.png", "--model", "pixal3d", "--view", "b.png:180" };
+        a.insert(a.end(), extra.begin(), extra.end());
+        CHECK(parse(a, p) && !resolve_views(p, vs, err), "pixal3d multi-view with %s accepted", extra[0].c_str());
+    }
+    CHECK(parse({ "a.png", "--view", "b.png:180", "--mv-framing", "source" }, p) && !resolve_views(p, vs, err), "mv-framing with trellis");
+    CHECK(!parse({ "a.png", "--mv-framing", "crop" }, p), "mv-framing crop rejected");
+    {   // --transforms: the lone positional is the output, and nothing else may describe the views
+        const string dir = "/tmp/trellis-test-transforms.json";
+        { std::ofstream f(dir); f << R"({"camera_angle_x":0.35,"frames":[)"
+                                     R"({"file_path":"f.png","transform_matrix":[[1,0,0,0],[0,0,-1,-3],[0,1,0,0],[0,0,0,1]]},)"
+                                     R"({"file_path":"b.png","transform_matrix":[[-1,0,0,0],[0,0,1,3],[0,1,0,0],[0,0,0,1]]}]})"; }
+        CHECK(parse({ "--transforms", dir, "o.glb", "--model", "pixal3d" }, p) && p.output == "o.glb" && resolve_views(p, vs, err) &&
+              vs.size() == 2 && vs[1].image == "/tmp/b.png", "transforms: %s", err.c_str());
+        for (const vector<string>& extra : vector<vector<string>>{
+                 { "a.png" }, { "-i", "a.png" }, { "--view", "c.png:90" }, { "--fov", "30" }, { "--mesh-scale", "2" },
+                 { "--extend-pixel", "8" }, { "--model", "trellis" }, { "--mv-ss", "blend" } }) {
+            vector<string> a = { "--transforms", dir, "--model", "pixal3d" };
+            a.insert(a.end(), extra.begin(), extra.end());
+            CHECK(parse(a, p) && !resolve_views(p, vs, err) && p.output == "model.glb", "transforms with %s accepted", extra[0].c_str());
+        }
+        std::remove(dir.c_str());
+        CHECK(parse({ "--transforms", dir, "--model", "pixal3d" }, p) && !resolve_views(p, vs, err), "missing transforms file");
+    }
     CHECK(parse({ "a.png", "--model", "pixal3d" }, p) && resolve_views(p, vs, err), "pixal3d single ok");
 
     // --texture-mesh (docs/spec/33-texture-only.md): --3mf no longer implies the watertight
