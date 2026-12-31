@@ -307,6 +307,7 @@ int main(int argc, char** argv) {
     printf("  [decimate %.1fs]\n", now()-t); t = now();
     if (watertight) {
         trellis::repair_for_print(dv, df);
+        trellis::separate_coincident_vertices(dv);
         printf("  watertight: %s\n", trellis::audit_summary(
             trellis::audit_mesh(dv.data(), (int64_t)dv.size()/3, df.data(), (int64_t)df.size()/3)).c_str());
         fputs(trellis::print_report_text(trellis::print_report(dv.data(), (int64_t)dv.size()/3, df.data(), (int64_t)df.size()/3,

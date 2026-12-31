@@ -540,6 +540,8 @@ static int export_textured_mesh(trellis::Mesh& mesh,
         if (solid) {
             const int64_t fixed = trellis::repair_for_print(dv, df);
             if (fixed) printf("  watertight: repair pass changed %lld faces\n", (long long)fixed);
+            const int apart = trellis::separate_coincident_vertices(dv);
+            if (apart) printf("  watertight: moved %d vertices off a position another one holds\n", apart);
             printf("  watertight: mesh    %s\n",
                    trellis::audit_summary(trellis::audit_mesh(dv.data(), (int64_t)dv.size()/3, df.data(), (int64_t)df.size()/3)).c_str());
             // Emitted after the bake, which may add the filament colours to it.
@@ -599,8 +601,14 @@ static int export_textured_mesh(trellis::Mesh& mesh,
                 // seams (same positions) and may drop degenerate faces.
                 std::vector<float> wv = bm.verts; std::vector<int32_t> wf = bm.faces;
                 trellis::weld_exact(wv, wf);
-                printf("  watertight: GLB     %s\n",
-                       trellis::audit_summary(trellis::audit_mesh(wv.data(), (int64_t)wv.size()/3, wf.data(), (int64_t)wf.size()/3)).c_str());
+                const trellis::MeshAudit baked = trellis::audit_mesh(wv.data(), (int64_t)wv.size()/3, wf.data(), (int64_t)wf.size()/3);
+                printf("  watertight: GLB     %s\n", trellis::audit_summary(baked).c_str());
+                // The report was measured before the bake; it must not promise more than the files hold.
+                if (report_pending && solid_report.audit.watertight() && !baked.watertight()) {
+                    solid_report.audit = baked;
+                    solid_report.warnings.insert(solid_report.warnings.begin(),
+                                                 "not watertight after the texture bake; the slicer may need to repair it");
+                }
             }
             if (texmesh && !cfg.out_3mf.empty()) {
                 // Nothing was rebuilt, so the report audits the input's own triangles (welded
@@ -978,9 +986,13 @@ static int run_direct3d_pipeline(const trellis::TrellisParams& cfg,
         if (cfg.d3d_steps > 0) p.steps = cfg.d3d_steps;
         if (cfg.d3d_cfg >= 0.0f) p.guidance_scale = cfg.d3d_cfg;
 
-        auto patch_coords = trellis::d3d_mesh_patches(cur_mesh, p.resolution, p.patch_size, cfg.d3d_max_tokens);
+        float fit = 1.0f;
+        auto patch_coords = trellis::d3d_mesh_patches(cur_mesh, p.resolution, p.patch_size, cfg.d3d_max_tokens, &fit);
         printf("      stage %d^3: depth=%d C_dec=%d patches=%zu (max_tokens=%d) image=%d\n",
                p.resolution, p.depth, p.decoder_hidden_size, patch_coords.size(), cfg.d3d_max_tokens, p.image_size);
+        if (fit < 1.0f)
+            printf("      object shrunk to %.0f%% of the grid to fit max_tokens: about %d^3 effective; raise"
+                   " --d3d-max-tokens for more detail\n", 100.0f * fit, (int)(fit * (float)p.resolution));
 
         vector<float> cond;
         {

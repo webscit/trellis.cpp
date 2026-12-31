@@ -226,6 +226,11 @@ along chart seams). `repair_for_print` is the safety net behind the construction
 (duplicate/fin removal, winding, hole fill, outward orientation); on a watertight mesh
 it does nothing.
 
+Decimation can leave two different vertices on one position. That weld, and the one in
+`write_3mf`, would merge them and pinch the solid along an edge, so
+`separate_coincident_vertices` first moves one of them by a few millionths of the model's
+size. If the baked mesh still fails the audit, the printability report says so.
+
 ### 2.6 Printability report
 
 Printed after every watertight run, written as JSON by `--print-report PATH`, served by

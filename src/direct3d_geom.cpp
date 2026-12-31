@@ -134,7 +134,7 @@ static std::vector<std::array<int, 3>> voxelize_patches_once(
 } // namespace
 
 std::vector<std::array<int, 3>> d3d_mesh_patches(const Mesh& coarse, int resolution,
-                                                 int patch_size, int max_tokens) {
+                                                 int patch_size, int max_tokens, float* fit) {
     const int V = coarse.V();
     if (V == 0 || coarse.F() == 0)
         throw std::runtime_error("d3d_mesh_patches: empty coarse mesh");
@@ -161,7 +161,10 @@ std::vector<std::array<int, 3>> d3d_mesh_patches(const Mesh& coarse, int resolut
         auto coords = voxelize_patches_once(centered, coarse.faces, scale, resolution, patch_size);
         if (coords.empty())
             throw std::runtime_error("d3d_mesh_patches: no occupied patches produced");
-        if ((int)coords.size() <= max_tokens) return coords;
+        if ((int)coords.size() <= max_tokens) {
+            if (fit) *fit = scale;
+            return coords;
+        }
         if (scale < 1.0f / (float)(resolution - 1))
             throw std::runtime_error("d3d_mesh_patches: cannot fit mesh within max_tokens");
         scale *= 0.99f;

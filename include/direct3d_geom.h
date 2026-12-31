@@ -9,8 +9,10 @@ namespace trellis {
 // Voxelize `coarse` into active patch coordinates [N][3] in [0, resolution/patch_size)^3.
 // Centers & scales the mesh to fit 1.9 * scale in [-1, 1]^3, iteratively shrinking by 0.99x
 // until the occupied patch count <= max_tokens (matching direct3d/utils/voxelization.py).
+// `fit` receives the final scale: below 1 the object uses only that share of the grid.
 std::vector<std::array<int, 3>> d3d_mesh_patches(const Mesh& coarse, int resolution,
-                                                 int patch_size = 8, int max_tokens = 180000);
+                                                 int patch_size = 8, int max_tokens = 150000,
+                                                 float* fit = nullptr);
 
 // Extract a triangle mesh from sparse SDF patch predictions `sdf` ([patch_size^3 * N],
 // patch-major with voxel offset dx*64 + dy*8 + dz) at `patch_coords` ([N][3]).

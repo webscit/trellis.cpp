@@ -72,12 +72,15 @@ static T* layernorm(ggml_context* c, T* x, float eps, T* w = nullptr, T* b = nul
 }
 
 static T* rms_norm_w(ggml_context* c, T* x, T* w, float eps) {
-    x = ggml_rms_norm(c, x, eps);
+    // Normalised over ne0 only, so [hd, nh, N] goes in as [hd, nh * N]: ggml-cuda launches
+    // ne1 x ne2 blocks, and the second grid dimension stops at 65535 (fewer than N at 1024^3).
+    const int64_t nh = x->ne[1], N = x->ne[2];
+    x = ggml_rms_norm(c, ggml_reshape_2d(c, x, x->ne[0], nh * N), eps);
     if (w) {
         if (w->type != GGML_TYPE_F32) w = ggml_cast(c, w, GGML_TYPE_F32);
         x = ggml_mul(c, x, w);
     }
-    return x;
+    return ggml_reshape_3d(c, x, x->ne[0], nh, N);
 }
 
 static T* modulate(ggml_context* c, T* x, T* scale, T* shift) {
@@ -258,14 +261,14 @@ static std::vector<float> run_graph(const Model& m, ggml_context* c, T* out,
     ggml_gallocr_t alloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(m.backend));
     if (!ggml_gallocr_alloc_graph(alloc, g)) {
         ggml_gallocr_free(alloc);
-        throw std::runtime_error("d3d: graph alloc failed");
+        throw std::runtime_error("d3d: out of memory; lower --d3d-max-tokens (less detail) or --res");
     }
     for (const auto& kv : inputs) {
         ggml_backend_tensor_set(kv.first, kv.second, 0, ggml_nbytes(kv.first));
     }
     if (ggml_backend_graph_compute(m.backend, g) != GGML_STATUS_SUCCESS) {
         ggml_gallocr_free(alloc);
-        throw std::runtime_error("d3d: graph compute failed");
+        throw std::runtime_error("d3d: graph compute failed; if memory ran out, lower --d3d-max-tokens or --res");
     }
     std::vector<float> res = tensor_to_f32(out);
     ggml_gallocr_free(alloc);

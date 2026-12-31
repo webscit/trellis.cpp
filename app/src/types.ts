@@ -134,7 +134,7 @@ export const DEFAULT_PARAMS: GenParams = {
   texRes: "auto",
   d3dSteps: 10,
   d3dCfg: 7.0,
-  d3dMaxTokens: 20000,
+  d3dMaxTokens: 150000,
   retopo: false,
   retopoGrid: 512,
   retopoFirstFaces: 0,

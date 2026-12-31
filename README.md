@@ -366,7 +366,9 @@ trellis-cli --model direct3d --res 512 --no-texture -m models image.png clay.glb
 ```
 
 Direct3D-V3 options: `--coarse-mesh PATH`, `--geom-image PATH` (separate geometry reference),
-`--d3d-steps N` (default 10), `--d3d-cfg F` (default 7.0), `--d3d-max-tokens N` (default 20000).
+`--d3d-steps N` (default 10), `--d3d-cfg F` (default 7.0), `--d3d-max-tokens N` (default 150000, as in the reference).
+Above that many 8³ patches a stage shrinks the object in its grid until it fits, which costs detail:
+the log says so. Lower the cap to save memory and time.
 Pre-built F16 GGUFs live at [`ilintar/direct3d-v3-gguf`](https://huggingface.co/ilintar/direct3d-v3-gguf)
 (drop `dinov3_vithplus.gguf` and `d3dv3_{512,1024,1536}.gguf` into the same `--models` directory,
 or convert them with `python tools/convert_direct3d.py`).

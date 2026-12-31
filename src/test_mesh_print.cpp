@@ -453,6 +453,50 @@ int main(int argc, char** argv) {
         std::filesystem::remove(coloured);
     }
 
+    {   // Different vertices on one position (decimation leaves a few on dense meshes): the 3MF
+        // writer merges by position, which would pinch the solid; separated first, the file holds
+        // the same closed mesh, also once a reader merges its printed coordinates.
+        PrintOptions options;
+        options.res = 48;
+        options.faces = 2000;
+        const Mesh sound = make_printable(box(0.3f), options);
+        for (float size : {10.0f, 100.0f, 400.0f}) {
+            Mesh m = sound;
+            const auto stack = [&](int32_t to, int32_t from) { for (int k = 0; k < 3; ++k) m.verts[3 * (size_t)to + k] = m.verts[3 * (size_t)from + k]; };
+            stack(m.faces[1], m.faces[0]);                       // the ends of one edge
+            stack(m.faces[2], m.faces[0]);                       // and the whole triangle
+            stack(m.faces[3 * 700], m.faces[3 * 300]);           // two unrelated vertices
+            const auto merged = [](Mesh w) { weld_exact(w.verts, w.faces); return audit(w); };
+            CHECK(audit(m).watertight() && !merged(m).watertight(), "stacked fixture is sound once welded");
+            const std::vector<float> before = m.verts;
+            CHECK(separate_coincident_vertices(m.verts) == 3, "stacked vertices not separated");
+            float farthest = 0;
+            for (size_t i = 0; i < before.size(); ++i) farthest = std::max(farthest, std::fabs(m.verts[i] - before[i]));
+            CHECK(farthest < 2e-5f, "moved by %g", farthest);
+            CHECK(merged(m).watertight(), "separated: %s", audit_summary(merged(m)).c_str());
+            CHECK(separate_coincident_vertices(m.verts) == 0, "separation is not idempotent");
+
+            const std::string path = (std::filesystem::temp_directory_path() / "trellis-test-stacked.3mf").string();
+            CHECK(write_3mf(path.c_str(), m.verts.data(), m.V(), m.faces.data(), m.F(), size), "write_3mf stacked");
+            std::ifstream file(path, std::ios::binary);
+            const std::string model = zip_part(std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>()), "3D/3dmodel.model");
+            Mesh read;
+            for (size_t at = model.find("<vertex "); at != std::string::npos; at = model.find("<vertex ", at + 1)) {
+                float p[3] = {0, 0, 0};
+                CHECK(std::sscanf(model.c_str() + at, "<vertex x=\"%f\" y=\"%f\" z=\"%f\"", &p[0], &p[1], &p[2]) == 3, "vertex line");
+                read.verts.insert(read.verts.end(), p, p + 3);
+            }
+            for (size_t at = model.find("<triangle "); at != std::string::npos; at = model.find("<triangle ", at + 1)) {
+                int t[3] = {0, 0, 0};
+                CHECK(std::sscanf(model.c_str() + at, "<triangle v1=\"%d\" v2=\"%d\" v3=\"%d\"", &t[0], &t[1], &t[2]) == 3, "triangle line");
+                read.faces.insert(read.faces.end(), t, t + 3);
+            }
+            CHECK(read.F() == m.F() && audit(read).watertight() && merged(read).watertight(), "3mf at %g mm: %s", size, audit_summary(merged(read)).c_str());
+            file.close();
+            std::filesystem::remove(path);
+        }
+    }
+
     {   // Repair: a missing face, a zero-thickness fin and an inside-out winding.
         Mesh m = box(0.3f);
         m.faces.resize(m.faces.size() - 3);                                   // open a triangle

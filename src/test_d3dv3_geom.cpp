@@ -62,6 +62,14 @@ int main(int argc, char** argv) {
     printf("sphere FDG @64: voxels=%zu\n", dg.coords.size());
     if (dg.coords.empty()) { fprintf(stderr, "FAIL: empty FDG\n"); return 1; }
 
+    // Under the cap the object fills the grid; over it, it is shrunk and `fit` says by how much.
+    float fit = 0.0f;
+    const size_t full = trellis::d3d_mesh_patches(sm, 128, 8, 100000, &fit).size();
+    const bool filled = fit == 1.0f;
+    const size_t capped = trellis::d3d_mesh_patches(sm, 128, 8, (int)full / 2, &fit).size();
+    printf("patches: full=%zu capped=%zu fit=%.2f\n", full, capped, fit);
+    if (!filled || capped > full / 2 || !(fit < 1.0f && fit > 0.3f)) { fprintf(stderr, "FAIL: patch cap\n"); return 1; }
+
     // 3. Optional real mesh load + d3d_mesh_patches
     if (argc > 1) {
         trellis::Mesh m;

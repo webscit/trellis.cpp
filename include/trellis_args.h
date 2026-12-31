@@ -191,7 +191,8 @@ struct TrellisParams {
     std::string geom_image;          // optional separate image for Direct3D-V3 geometry conditioning
     int   d3d_steps      = 10;       // Direct3D-V3 flow-matching steps (default 10)
     float d3d_cfg        = 7.0f;     // Direct3D-V3 CFG scale (default 7.0)
-    int   d3d_max_tokens = 20000;    // Direct3D-V3 max active 8^3 patches per stage (default 20000)
+    int   d3d_max_tokens = 150000;   // Direct3D-V3 max active 8^3 patches per stage; the reference
+                                     // default. Above it the object is shrunk in the grid.
 
     bool help = false;          // --help requested
 
