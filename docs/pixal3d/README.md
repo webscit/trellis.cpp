@@ -172,8 +172,17 @@ DINOv3, NAF and projection, but no extra flow forwards. Details:
 [`docs/spec/35-pixal3d-multiview.md`](../spec/35-pixal3d-multiview.md).
 
 It uses **separately trained flows**, `pixal3d_mv_{ss_flow,shape_flow_512,shape_flow_1024,tex_flow_1024}.gguf`
-(NAF and the decoders are shared). They are not in the pre-built set above; convert them from the
-`ckpts/*_mv` files of `TencentARC/Pixal3D` (22 GB down, 11 GB converted):
+(NAF and the decoders are shared). They are not in the [pre-built set](#models) for single images.
+Converted files (11 GB) are at [`fcollonval/Pixal3D-MV-GGUF`](https://huggingface.co/fcollonval/Pixal3D-MV-GGUF).
+That repository is **private** for now: the download needs an account with access to it.
+
+```bash
+uvx hf auth login
+uvx hf download fcollonval/Pixal3D-MV-GGUF --include "*.gguf" --local-dir "$MODELS"
+```
+
+Without access, convert them from the `ckpts/*_mv` files of `TencentARC/Pixal3D` (22 GB down,
+11 GB converted):
 
 ```bash
 TRELLIS_FAMILY=pixal3d python tools/convert.py mv_ss_flow mv_shape_flow_512 mv_shape_flow_1024 mv_tex_flow_1024

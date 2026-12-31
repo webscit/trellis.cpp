@@ -202,7 +202,9 @@ The shape/texture stages also run the NAF guided feature upsampler, ported in
 Both families use the **same model directory**: the Pixal3D flows and NAF are named
 `pixal3d_*.gguf`, while the decoders, DINOv3 and BiRefNet are byte-identical and shared,
 so adding Pixal3D to a working TRELLIS.2 set is 5 new files — pre-built at
-[`vegax87/Pixal3D`](https://huggingface.co/vegax87/Pixal3D). See
+[`vegax87/Pixal3D`](https://huggingface.co/vegax87/Pixal3D). Multi-view input needs 4 more
+(`pixal3d_mv_*.gguf`, 11 GB), at [`fcollonval/Pixal3D-MV-GGUF`](https://huggingface.co/fcollonval/Pixal3D-MV-GGUF):
+that repository is **private** for now, so without access to it, convert them yourself. See
 **[docs/pixal3d/README.md](docs/pixal3d/README.md)** for the model list, the `--fov`
 camera flag (MoGe-2 estimation is not ported) and the known gaps.
 
