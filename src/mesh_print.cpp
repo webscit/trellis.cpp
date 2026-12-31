@@ -268,6 +268,67 @@ int64_t repair_for_print(std::vector<float>& verts, std::vector<int32_t>& faces)
     return changes;
 }
 
+int separate_coincident_vertices(std::vector<float>& verts) {
+    const size_t V = verts.size() / 3;
+    if (V < 2) return 0;
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f}, reach = 0;
+    for (size_t v = 0; v < V; ++v)
+        for (int k = 0; k < 3; ++k) {
+            lo[k] = std::min(lo[k], verts[3 * v + k]);
+            hi[k] = std::max(hi[k], verts[3 * v + k]);
+            reach = std::max(reach, std::fabs(verts[3 * v + k]));
+        }
+    const double extent = std::max(hi[0] - lo[0], std::max(hi[1] - lo[1], hi[2] - lo[2]));
+    // Smallest distance to keep: two of write_3mf's last decimals on a 10 mm print, and never
+    // less than a few float steps at these coordinates.
+    const double gap = std::max(2e-6 * extent, 1e-6 * (double)reach);
+    if (!(gap > 0)) return 0;
+
+    // Hash grid much coarser than the gap, so a query nearly always reads one cell.
+    const double cell = 64.0 * gap;
+    std::unordered_map<uint64_t, int32_t> head;
+    head.reserve(V);
+    std::vector<int32_t> next(V, -1);
+    auto cell_of = [&](double x, int k) { return (int64_t)std::floor((x - lo[k]) / cell) + 1; };
+    auto key_of = [](int64_t x, int64_t y, int64_t z) { return (uint64_t)x << 42 ^ (uint64_t)y << 21 ^ (uint64_t)z; };
+    auto taken = [&](const float* p) {
+        int64_t a[3], b[3];
+        for (int k = 0; k < 3; ++k) { a[k] = cell_of((double)p[k] - gap, k); b[k] = cell_of((double)p[k] + gap, k); }
+        for (int64_t x = a[0]; x <= b[0]; ++x)
+            for (int64_t y = a[1]; y <= b[1]; ++y)
+                for (int64_t z = a[2]; z <= b[2]; ++z) {
+                    const auto it = head.find(key_of(x, y, z));
+                    for (int32_t u = it == head.end() ? -1 : it->second; u >= 0; u = next[(size_t)u]) {
+                        const float* q = &verts[3 * (size_t)u];
+                        if (std::fabs((double)p[0] - q[0]) < gap && std::fabs((double)p[1] - q[1]) < gap &&
+                            std::fabs((double)p[2] - q[2]) < gap) return true;
+                    }
+                }
+        return false;
+    };
+    int moved = 0;
+    for (size_t v = 0; v < V; ++v) {
+        float* p = &verts[3 * v];
+        if (taken(p)) {
+            const float from[3] = {p[0], p[1], p[2]};
+            bool free_spot = false;
+            for (int ring = 1; ring <= 8 && !free_spot; ++ring)
+                for (int d = 0; d < 27 && !free_spot; ++d) {
+                    if (d == 13) continue;   // no offset
+                    const int step[3] = {d / 9 - 1, d / 3 % 3 - 1, d % 3 - 1};
+                    for (int k = 0; k < 3; ++k) p[k] = (float)(from[k] + 1.5 * gap * ring * step[k]);
+                    free_spot = !taken(p);
+                }
+            if (free_spot) ++moved;
+            else for (int k = 0; k < 3; ++k) p[k] = from[k];
+        }
+        int32_t& first = head.emplace(key_of(cell_of(p[0], 0), cell_of(p[1], 1), cell_of(p[2], 2)), -1).first->second;
+        next[v] = first;
+        first = (int32_t)v;
+    }
+    return moved;
+}
+
 float wall_cells_for(float wall_mm, float size_mm, int res, float model_extent) {
     if (!(wall_mm > 0) || !(size_mm > 0) || res <= 0 || !(model_extent > 0)) return 0.0f;
     return wall_mm / size_mm * model_extent * (float)res;
@@ -344,6 +405,7 @@ Mesh make_printable(const Mesh& in, const PrintOptions& options) {
     else
         out = std::move(solid);
     repair_for_print(out.verts, out.faces);
+    separate_coincident_vertices(out.verts);
     printf("  [print] decimate + repair done at %.1fs\n", lap());
     return out;
 }

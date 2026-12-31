@@ -50,6 +50,13 @@ int weld_exact(std::vector<float>& verts, std::vector<int32_t>& faces);
 // unchanged. Returns the number of faces removed + added + flipped.
 int64_t repair_for_print(std::vector<float>& verts, std::vector<int32_t>& faces);
 
+// Decimation can leave two different vertices of a closed mesh on one position. The index
+// buffer is still fine, but whatever merges vertices by position (write_3mf and the GLB audit,
+// which undo the UV seams that way) then pinches the solid along an edge. Moves the later one
+// of such a pair by a few millionths of the model's size (under a micron at 100 mm), enough to
+// stay distinct in the 3MF's decimals. Run it before the UV unwrap. Returns the vertices moved.
+int separate_coincident_vertices(std::vector<float>& verts);
+
 // A wall of wall_mm on a model printed size_mm long, in remesh grid cells
 // (RemeshOptions::min_wall_cells). model_extent is the model's longest side in mesh units.
 float wall_cells_for(float wall_mm, float size_mm, int res, float model_extent);

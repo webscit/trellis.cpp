@@ -21,6 +21,7 @@ extern std::string g_backend;   // defined in trellis_model.cpp (TRELLIS_BACKEND
 enum class ModelFamily {
     Trellis,   // TRELLIS.2: cross-attention over every DINOv3 token
     Pixal3D,   // Pixal3D: 5 global tokens + per-token view-aligned projection
+    Direct3D,  // Direct3D-V3: sparse surface refiner (optionally textured by TRELLIS.2)
 };
 
 const char* model_family_name(ModelFamily f);
@@ -171,7 +172,7 @@ struct TrellisParams {
     bool        mv_source_framing = false; // --mv-framing shared (false) | source (true)
 
     // ---- mesh refinement (--refine-mesh, docs/spec/31-mesh-refine.md) ----
-    std::string refine_mesh;         // --refine-mesh in.glb|in.obj|in.stl
+    std::string refine_mesh;         // --refine-mesh in.glb|in.obj|in.ply|in.stl
     std::string mesh_up        = "auto"; // --mesh-up auto|x|-x|y|-y|z|-z: the file axis that points up
                                      //   (auto: z for .stl, y otherwise), docs/spec/33, 34
     int         mesh_yaw       = 0;  // --mesh-yaw 0|90|180|270: then a turn about the up axis
@@ -180,9 +181,18 @@ struct TrellisParams {
     bool        refine_restore = true;  // --refine-restore-transform on|off
 
     // ---- texture-only mode (--texture-mesh, docs/spec/33-texture-only.md) ----
-    std::string texture_mesh;        // --texture-mesh in.stl|in.obj|in.glb: paint this mesh, keep its geometry
+    std::string texture_mesh;        // --texture-mesh in.stl|in.obj|in.ply|in.glb: paint this mesh, keep its geometry
     bool watertight_explicit = false;   // --watertight given (as opposed to implied by --3mf)
     bool print_size_set      = false;   // --print-size given (texture-only keeps the file's size otherwise)
+
+    // ---- Direct3D-V3 geometry refiner (--model direct3d / --direct3d) ----
+    bool direct3d = false;           // run Direct3D-V3 geometry refiner (and optionally texture)
+    std::string coarse_mesh;         // optional coarse mesh for Direct3D-V3 (else TRELLIS.2 Stage-1)
+    std::string geom_image;          // optional separate image for Direct3D-V3 geometry conditioning
+    int   d3d_steps      = 10;       // Direct3D-V3 flow-matching steps (default 10)
+    float d3d_cfg        = 7.0f;     // Direct3D-V3 CFG scale (default 7.0)
+    int   d3d_max_tokens = 150000;   // Direct3D-V3 max active 8^3 patches per stage; the reference
+                                     // default. Above it the object is shrunk in the grid.
 
     bool help = false;          // --help requested
 

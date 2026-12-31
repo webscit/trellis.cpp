@@ -82,6 +82,17 @@ int main(int argc, char** argv) {
                               m.faces[3] == 0 && m.faces[4] == 2 && m.faces[5] == 3 &&
                               m.faces[6] == 0 && m.faces[7] == 1 && m.faces[8] == 4, "obj fan/negative indices");
     }
+    // PLY: an ASCII quad (fan-split, extra vertex property), read y-up like OBJ; hostile counts fail.
+    {
+        const std::string head = "ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\n"
+            "property float z\nproperty uchar red\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n"
+            "0 0 0 9\n1 0 0 9\n1 1 5 9\n0 1 0 9\n";
+        Mesh m; std::string err;
+        CHECK(load_mesh(tmpfile("quad.ply", head + "4 0 1 2 3\n"), m, err) && m.V() == 4 && m.F() == 2 &&
+              m.verts[7] == 1.0f && m.verts[8] == 5.0f && m.faces[5] == 3, "ply quad: %s V=%d F=%d", err.c_str(), m.V(), m.F());
+        for (const char* face : { "4 0 1 2 7\n", "2000000000 0 1 2\n", "-1 0 1 2\n", "\n", "" })
+            CHECK(!load_mesh(tmpfile("bad.ply", head + face), m, err), "bad ply face accepted: %s", face);
+    }
     // Minimal glTF (embedded base64 buffer) with a translated node.
     {
         // 3 float3 positions (36 bytes) + 3 uint16 indices (6 bytes) + pad 2.
