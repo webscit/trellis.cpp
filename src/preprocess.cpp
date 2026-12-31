@@ -40,26 +40,37 @@ std::vector<float> cutout_to_chw01(const std::vector<unsigned char>& rgb, int sz
     return out;
 }
 
-// alpha [W*H] (>0.8 = foreground) -> bbox crop (10% margin) + premultiplied square RGBA uint8.
-static std::vector<unsigned char> alpha_to_cutout(const unsigned char* rgba, int W, int H,
-                                                  const std::vector<float>& alpha, int& sz) {
-    int xmin = W, ymin = H, xmax = -1, ymax = -1;
-    for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x)
-        if (alpha[(size_t)y*W + x] > 0.8f) { xmin=std::min(xmin,x); ymin=std::min(ymin,y); xmax=std::max(xmax,x); ymax=std::max(ymax,y); }
-    if (xmax < 0) { xmin=0; ymin=0; xmax=W-1; ymax=H-1; }
-    int cx=(xmin+xmax)/2, cy=(ymin+ymax)/2;
-    int half=(int)((std::max(xmax-xmin, ymax-ymin)/2 + 1) * 1.10f);
-    sz = 2*half;
-    std::vector<unsigned char> crop((size_t)sz*sz*4, 0);
-    for (int y = 0; y < sz; ++y) for (int x = 0; x < sz; ++x) {
-        int sx=cx-half+x, sy=cy-half+y;
-        if (sx<0||sy<0||sx>=W||sy>=H) continue;
-        float a = std::clamp(alpha[(size_t)sy*W + sx], 0.0f, 1.0f);
-        const size_t dst = ((size_t)y*sz + x)*4;
-        for (int c = 0; c < 3; ++c) crop[dst + c] = (unsigned char)(rgba[((size_t)sy*W + sx)*4 + c] * a);
+MatteBox matte_box(const Matte& m) {
+    int xmin = m.W, ymin = m.H, xmax = -1, ymax = -1;
+    for (int y = 0; y < m.H; ++y) for (int x = 0; x < m.W; ++x)
+        if (m.alpha[(size_t)y*m.W + x] > 0.8f) { xmin=std::min(xmin,x); ymin=std::min(ymin,y); xmax=std::max(xmax,x); ymax=std::max(ymax,y); }
+    if (xmax < 0) { xmin=0; ymin=0; xmax=m.W-1; ymax=m.H-1; }
+    MatteBox b;
+    b.cx = (xmin+xmax)/2; b.cy = (ymin+ymax)/2;
+    b.w = xmax-xmin; b.h = ymax-ymin;
+    b.half = (int)((std::max(b.w, b.h)/2 + 1) * 1.10f);
+    return b;
+}
+
+std::vector<unsigned char> crop_matte(const Matte& m, int x0, int y0, int side) {
+    std::vector<unsigned char> crop((size_t)side*side*4, 0);
+    for (int y = 0; y < side; ++y) for (int x = 0; x < side; ++x) {
+        int sx=x0+x, sy=y0+y;
+        if (sx<0||sy<0||sx>=m.W||sy>=m.H) continue;
+        float a = std::clamp(m.alpha[(size_t)sy*m.W + sx], 0.0f, 1.0f);
+        const size_t dst = ((size_t)y*side + x)*4;
+        for (int c = 0; c < 3; ++c) crop[dst + c] = (unsigned char)(m.rgba[((size_t)sy*m.W + sx)*4 + c] * a);
         crop[dst + 3] = (unsigned char)std::lround(255.0f * a);
     }
     return crop;
+}
+
+// bbox crop (10% margin) + premultiplied square RGBA uint8.
+static std::vector<unsigned char> matte_cutout(const Matte& m, int& sz) {
+    if (m.empty()) { sz = 0; return {}; }
+    const MatteBox b = matte_box(m);
+    sz = 2*b.half;
+    return crop_matte(m, b.cx - b.half, b.cy - b.half, sz);
 }
 
 bool image_has_alpha(const std::string& path) {
@@ -73,9 +84,13 @@ bool image_has_alpha(const std::string& path) {
 }
 
 std::vector<unsigned char> threshold_cutout(const std::string& path, int& sz) {
+    return matte_cutout(threshold_matte(path), sz);
+}
+
+Matte threshold_matte(const std::string& path) {
     int W, H, ch;
     unsigned char* img = stbi_load(path.c_str(), &W, &H, &ch, 4);   // force RGBA
-    if (!img) { fprintf(stderr, "preprocess: cannot load %s\n", path.c_str()); sz = 0; return {}; }
+    if (!img) { fprintf(stderr, "preprocess: cannot load %s\n", path.c_str()); return {}; }
 
     // alpha: use existing alpha if the image has one and isn't all opaque; else white-bg removal.
     std::vector<float> alpha((size_t)W * H);
@@ -85,9 +100,9 @@ std::vector<unsigned char> threshold_cutout(const std::string& path, int& sz) {
         if (has_alpha) alpha[i] = img[4*i+3] / 255.0f;
         else { int mn = std::min({img[4*i], img[4*i+1], img[4*i+2]}); alpha[i] = mn < 232 ? 1.0f : 0.0f; }
     }
-    std::vector<unsigned char> crop = alpha_to_cutout(img, W, H, alpha, sz);
+    Matte m{ W, H, std::vector<unsigned char>(img, img + (size_t)W * H * 4), std::move(alpha) };
     stbi_image_free(img);
-    return crop;
+    return m;
 }
 
 std::vector<float> preprocess_image(const std::string& path, int S) {
@@ -98,9 +113,13 @@ std::vector<float> preprocess_image(const std::string& path, int S) {
 }
 
 std::vector<unsigned char> birefnet_cutout(const std::string& path, const Model& bm, int gpu, int& sz) {
+    return matte_cutout(birefnet_image_matte(path, bm, gpu), sz);
+}
+
+Matte birefnet_image_matte(const std::string& path, const Model& bm, int gpu) {
     int W, H, ch;
     unsigned char* img = stbi_load(path.c_str(), &W, &H, &ch, 4);
-    if (!img) { fprintf(stderr, "birefnet_cutout: cannot load %s\n", path.c_str()); sz = 0; return {}; }
+    if (!img) { fprintf(stderr, "birefnet_cutout: cannot load %s\n", path.c_str()); return {}; }
     // BiRefNet is evaluated at its fixed square size, but its matte is resized
     // back to the source dimensions before cropping. Applying it to the 1024x1024
     // inference image would permanently squash non-square inputs.
@@ -118,12 +137,11 @@ std::vector<unsigned char> birefnet_cutout(const std::string& path, const Model&
     std::vector<float> alpha((size_t)W*H);
     if (!stbir_resize_float(alpha1024.data(), R, R, 0, alpha.data(), W, H, 0, 1)) {
         stbi_image_free(img);
-        sz = 0;
         return {};
     }
-    std::vector<unsigned char> crop = alpha_to_cutout(img, W, H, alpha, sz);
+    Matte m{ W, H, std::vector<unsigned char>(img, img + (size_t)W * H * 4), std::move(alpha) };
     stbi_image_free(img);
-    return crop;
+    return m;
 }
 
 } // namespace trellis

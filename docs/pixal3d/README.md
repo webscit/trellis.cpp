@@ -163,6 +163,58 @@ above is an identity, not an approximation, for every stage here (it needs
 
 ---
 
+## Multi-view
+
+Several posed views of one object, following upstream's `inference_mv.py`. The same 3-D grid is
+projected into every view with that view's camera, and the sampled features (and the global tokens)
+are averaged. The DiT sees one conditioning of the usual shape, so extra views cost preprocessing,
+DINOv3, NAF and projection, but no extra flow forwards. Details:
+[`docs/spec/35-pixal3d-multiview.md`](../spec/35-pixal3d-multiview.md).
+
+It uses **separately trained flows**, `pixal3d_mv_{ss_flow,shape_flow_512,shape_flow_1024,tex_flow_1024}.gguf`
+(NAF and the decoders are shared). They are not in the [pre-built set](#models) for single images.
+Converted files (11 GB) are at [`fcollonval/Pixal3D-MV-GGUF`](https://huggingface.co/fcollonval/Pixal3D-MV-GGUF).
+That repository is **private** for now: the download needs an account with access to it.
+
+```bash
+uvx hf auth login
+uvx hf download fcollonval/Pixal3D-MV-GGUF --include "*.gguf" --local-dir "$MODELS"
+```
+
+Without access, convert them from the `ckpts/*_mv` files of `TencentARC/Pixal3D` (22 GB down,
+11 GB converted):
+
+```bash
+TRELLIS_FAMILY=pixal3d python tools/convert.py mv_ss_flow mv_shape_flow_512 mv_shape_flow_1024 mv_tex_flow_1024
+```
+
+**By angle.** The first image is the front; angles as for TRELLIS.2 (`90`/`right` = camera on the
+object's +X side seen from the front view):
+
+```bash
+trellis-cli front.png out.glb --model pixal3d --view right.png:90 --view back.png:180 --view left.png:270
+```
+
+All cameras are placed on one orbit with one FOV, `--fov` (default **20°** here, the training
+renders'). Every view is cropped around its object at **one common scale**, so the photos must share
+camera, distance and image scale; a warning is printed when level views disagree on the object's
+height by more than 25 %. `--mv-framing source` keeps the images' own framing instead.
+
+**By camera.** `--transforms PATH` reads upstream's `transforms.json` (or the directory holding it):
+camera-to-world matrices, z-up, camera looking along -Z, `camera_angle_x` in radians. Images are
+matted but never cropped. The first frame should be the canonical front view, `(0, -d, 0)`.
+
+```bash
+trellis-cli --transforms views/ out.glb --model pixal3d
+```
+
+The TRELLIS.2 blend options (`--blend-temp`, `--mv-ss`, `--mv-stages`, `--mv-visibility`,
+`--front-axis`, `--yaw-offset`, `--check-views`) and `auto` azimuths are rejected: there is no blend
+to steer. On the server, send several `image` parts with `azimuths`, or with `transforms` (the
+file's text, one frame per image in the same order).
+
+---
+
 ## Models
 
 **Pre-built GGUFs:** [`vegax87/Pixal3D`](https://huggingface.co/vegax87/Pixal3D) — the five
@@ -292,6 +344,7 @@ Mismatched weights fail fast rather than producing garbage:
 | `src/dit.cpp` | `proj_mode` branch in the block: deeper cross-attn prefix + `proj_linear` add |
 | `include/flow_runner.h`, `src/flow_runner.cpp` | `FlowCond` carries `(cond, proj)` through CFG; `DitRunner` gains the proj input |
 | `src/trellis_cli.cpp` | per-stage projection parameters, family detection, guide preparation |
+| `include/pixal3d_views.h`, `src/pixal3d_views.cpp` | multi-view rigs: `--view` orbit, `transforms.json`, relative poses |
 | `src/test_pixal3d.cpp` | golden-value test for the camera and projection |
 | `tools/convert.py` | `TRELLIS_FAMILY=pixal3d` manifest + NAF `.pth` converter |
 
@@ -313,5 +366,5 @@ Mismatched weights fail fast rather than producing garbage:
 - **NAF's pre-downsample branch is not implemented.** It only triggers when the guide
   exceeds 4× the NAF target, which no Pixal3D stage does; the code refuses rather than
   diverging if a stage ever would.
-- **Multi-view conditioning is out of scope.** Pixal3D trains with `num_views: 2` but
-  the released inference pipeline is single-view, and so is this.
+- **Multi-view needs cameras.** Azimuths cannot be estimated (`--view PATH:auto`), and there is no
+  multi-view `--refine-mesh` / `--texture-mesh`.

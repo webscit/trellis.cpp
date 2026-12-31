@@ -202,7 +202,9 @@ The shape/texture stages also run the NAF guided feature upsampler, ported in
 Both families use the **same model directory**: the Pixal3D flows and NAF are named
 `pixal3d_*.gguf`, while the decoders, DINOv3 and BiRefNet are byte-identical and shared,
 so adding Pixal3D to a working TRELLIS.2 set is 5 new files — pre-built at
-[`vegax87/Pixal3D`](https://huggingface.co/vegax87/Pixal3D). See
+[`vegax87/Pixal3D`](https://huggingface.co/vegax87/Pixal3D). Multi-view input needs 4 more
+(`pixal3d_mv_*.gguf`, 11 GB), at [`fcollonval/Pixal3D-MV-GGUF`](https://huggingface.co/fcollonval/Pixal3D-MV-GGUF):
+that repository is **private** for now, so without access to it, convert them yourself. See
 **[docs/pixal3d/README.md](docs/pixal3d/README.md)** for the model list, the `--fov`
 camera flag (MoGe-2 estimation is not ported) and the known gaps.
 
@@ -253,7 +255,9 @@ positional image is view 0.
 
 Each extra view costs about one flow forward per step. All views share the negative CFG
 branch, so a guided step costs V+1 forwards, not 2V. Peak VRAM is unchanged. With a single
-image the output is bit-identical to before. Pixal3D is single-view only. See
+image the output is bit-identical to before. `--model pixal3d` takes the same `--view` list but
+conditions on it differently, with its own weights: see
+[Pixal3D multi-view](docs/pixal3d/README.md#multi-view). For TRELLIS.2 see
 [`docs/spec/30-multiview.md`](docs/spec/30-multiview.md) for the method, the axis convention
 and the test results.
 

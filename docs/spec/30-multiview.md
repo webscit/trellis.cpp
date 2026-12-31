@@ -310,7 +310,7 @@ preprocessing and the GLB postprocess. This is in line with §4's estimate of
 - Two `image` parts with `azimuths=front,180` return a GLB; a single image unchanged also
   returns a GLB.
 - 400s, each with a message: mismatched azimuth count, missing azimuths with two images,
-  elevation 95, `model=pixal3d` with two images, `/refine` without mesh or without image.
+  elevation 95, `model=pixal3d` with two images (accepted since spec 35), `/refine` without mesh or without image.
 - No staged request files are left behind.
 
 **Final binary.** A full rebuild, then `t4_512_pos` and the res-1024 run (the latter during the

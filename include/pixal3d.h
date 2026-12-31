@@ -20,6 +20,10 @@ struct CameraParams {
     float camera_angle_x = 0.8575560450553894f;   // horizontal FOV in radians
     float distance       = 2.0f;                  // camera distance along the frontal axis
     float mesh_scale     = 1.0f;
+    // Multi-view: an explicit world-to-camera pose (the first three rows, row-major) in the frame
+    // where the main view is the frontal camera. Unset = the frontal camera at `distance`.
+    bool posed = false;
+    std::array<double, 12> w2c{};
 };
 
 // The reference derives `distance` in closed form from the FOV by requiring the grid corner at
@@ -71,5 +75,11 @@ ProjCond pixal3d_proj_cond(const std::vector<float>& dino, int S, int grid_res, 
                            const CameraParams& cam,
                            const std::vector<std::array<int, 3>>* coords,
                            const Model* naf, const std::vector<float>* img01, int naf_out);
+
+// Multi-view fusion: running mean of the per-view conditionings, element by element, over both the
+// global tokens and the projected features. add() folds the n-th view into `acc` in place, so only
+// one view's projection is alive besides the sum; finish() divides by the number of views.
+void pixal3d_fuse_add(ProjCond& acc, ProjCond&& view);
+void pixal3d_fuse_finish(ProjCond& acc, int views);
 
 } // namespace trellis

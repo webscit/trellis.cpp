@@ -102,6 +102,7 @@ add_library(trellis_core STATIC
   src/mesh_glb.cpp
   src/dinov3.cpp
   src/pixal3d.cpp
+  src/pixal3d_views.cpp
   src/naf.cpp
   src/sparse.cpp
   src/shape_decoder.cpp
